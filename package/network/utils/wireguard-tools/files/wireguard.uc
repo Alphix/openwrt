@@ -6,40 +6,6 @@ import * as fs from 'fs';
 const WG = '/usr/bin/wg';
 const WG_WATCHDOG = '/usr/bin/wireguard_watchdog';
 
-// The interface name ends up in a ubus JSON message and in a shell command
-// line, so anything outside the usual section-name alphabet is refused.
-function safe_iface(iface) {
-	return match(iface, /^[A-Za-z0-9_.-]+$/) != null;
-}
-
-// One procd service per interface, so that setting or deleting one never
-// touches the instances of another.
-function watchdog_service(iface) {
-	return sprintf('wireguard_watchdog_%s', iface);
-}
-
-function watchdog_start(iface) {
-	if (!safe_iface(iface))
-		return;
-
-	let SVC = watchdog_service(iface);
-
-	let msg = sprintf('{"name":"%s","instances":{"main":{"command":["%s","%s"],"respawn":["3600","5","5"],"stdout":true,"stderr":true}}}',
-		SVC, WG_WATCHDOG, iface);
-
-	system(sprintf("ubus call service set '%s' >/dev/null 2>&1", msg));
-}
-
-function watchdog_stop(iface) {
-	let SVC = watchdog_service(iface);
-
-	// return if the interface is unsafe or the service does not exist.
-	if (!safe_iface(iface) || system(sprintf("ubus call service list '{\"name\":\"%s\"}' 2>/dev/null | grep -qF '\"%s\"'", SVC, SVC)) != 0)
-		return;
-
-	system(sprintf("ubus call service delete '{\"name\":\"%s\"}' >/dev/null 2>&1", SVC));
-}
-
 // A peer using an IP address directly has nothing to re-resolve.
 function has_named_endpoint(peers) {
 	for (let peer in peers) {
@@ -363,14 +329,14 @@ function proto_setup(proto) {
 
 	proto.update_link(true, link_data);
 
-	watchdog_stop(iface);
 	if (config.watchdog == '1' && has_named_endpoint(config.peers))
-		watchdog_start(iface);
+		proto.run_command([ WG_WATCHDOG, iface ]);
+	else
+		proto.kill_command();
 }
 
 function proto_teardown(proto) {
 	let iface = proto.iface;
-	watchdog_stop(iface);
 	system(sprintf('ip link del dev %s 2>/dev/null', iface));
 	proto.update_link(false);
 }

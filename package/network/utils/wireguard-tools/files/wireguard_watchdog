@@ -9,8 +9,8 @@
 #
 # Usage: wireguard_watchdog <interface>
 #
-# Started per interface by /lib/netifd/proto/wireguard.uc through procd when
-# the interface has "option watchdog '1'".
+# Started per interface by the proto handler as the interface's proto task
+# when the interface has "option watchdog '1'".
 #
 # Every N seconds each peer whose endpoint_host is a name is resolved with
 # nslookup. When the peer has no endpoint, or when the DNS answer has changed
