@@ -13,8 +13,9 @@
 # the interface has "option watchdog '1'".
 #
 # Every N seconds each peer whose endpoint_host is a name is resolved with
-# nslookup. The endpoint is set when the peer has none, or when the DNS answer
-# has changed and no longer holds the current endpoint.
+# nslookup. When the peer has no endpoint, or when the DNS answer has changed
+# and no longer holds the current endpoint, the interface is restarted, so that
+# setup sets the new endpoint and adds its host route.
 #
 # Interface option:
 #   watchdog_interval  seconds between checks (default 60, at least 10)
@@ -23,13 +24,11 @@
 # Per peer and per pass, with "ips" the answer of this pass:
 #   1. ips is empty                                  -> wait 10s, then try again
 #   2. prev empty, peer has an endpoint in ips       -> skip, prev = ips
-#   3. prev empty, peer has an endpoint not in ips   -> wg set, prev = ips if the new endpoint is in ips
-#   4. prev empty, peer has no endpoint              -> wg set, prev = ips if the new endpoint is in ips
+#   3. prev empty, peer has an endpoint not in ips   -> ifup
+#   4. prev empty, peer has no endpoint              -> ifup
 #   5. prev == ips                                   -> skip
 #   6. prev != ips, current endpoint is in ips       -> skip, prev = ips
-#   7. prev != ips, current endpoint is not in ips   -> wg set, prev = ips if the new endpoint is in ips
-# After a wg set, prev is saved only if wg set succeeded and the endpoint read
-# back from wg is in ips. Otherwise prev is left alone and the next pass tries again.
+#   7. prev != ips, current endpoint is not in ips   -> ifup
 
 . /lib/functions.sh
 
@@ -73,14 +72,13 @@ check_ip() {
 
 check_peer() {
 	local cfg=$1
-	local disabled watchdog public_key host port ips cur prev failed
+	local disabled watchdog public_key host ips cur prev failed
 
 	config_get_bool disabled "$cfg" disabled 0
 	config_get_bool watchdog "$cfg" watchdog 1
 	[ "$disabled" = 1 ] || [ "$watchdog" = 0 ] && return 0
 	config_get public_key "$cfg" public_key
 	config_get host "$cfg" endpoint_host
-	config_get port "$cfg" endpoint_port 51820
 	[ -n "$public_key" ] && [ -n "$host" ] || return 0
 	# skip peers the proto handler refused
 	wg show "$IFACE" peers | grep -qxF "$public_key" || return 0
@@ -113,15 +111,9 @@ check_peer() {
 	# 2, 6
 	[ -n "$cur" ] && check_ip "$cur" "$ips" && return 0
 
-	# 3, 4, 7: update endpoint
-	if wg set "$IFACE" peer "$public_key" endpoint "$host:$port"; then
-		logger -t wireguard_watchdog "$IFACE: peer $cfg: endpoint set to $host:$port (old IP: ${cur:-none}, new IP: $(echo $ips))"
-		cur=$(current_ip "$public_key")
-		[ -n "$cur" ] && check_ip "$cur" "$ips" && return 0
-		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg failed to resolve $host or got a different result than the watchdog; will retry next time"
-	else
-		logger -p user.warn -t wireguard_watchdog "$IFACE: peer $cfg: wg set endpoint $host:$port failed"
-	fi
+	# 3, 4, 7: restart the interface, so that setup also routes the new endpoint
+	logger -t wireguard_watchdog "$IFACE: peer $cfg: $host changed (old IP: ${cur:-none}, new IP: $(echo $ips)), restarting the interface"
+	ifup "$IFACE"
 }
 
 trap 'exit 0' TERM INT
